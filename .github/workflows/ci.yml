@@ -1,9 +1,8 @@
 name: CI
 
+# Runs only when started by hand: Actions → CI → Run workflow, or `gh workflow run ci.yml`.
+# Run on main, it publishes a release.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -66,7 +65,7 @@ jobs:
         run: |
           cd target
           # Notarizing takes minutes, so only the builds that become releases wait for it.
-          if [ -n "${SIGN_IDENTITY:-}" ] && [ -n "$APPLE_ID" ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+          if [ -n "${SIGN_IDENTITY:-}" ] && [ -n "$APPLE_ID" ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             ditto -c -k --keepParent "TriCaster Control.app" notarize.zip
             xcrun notarytool submit notarize.zip --wait \
               --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
@@ -103,7 +102,7 @@ jobs:
 
   release:
     name: Publish a release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:

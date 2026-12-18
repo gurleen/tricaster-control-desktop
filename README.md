@@ -10,8 +10,8 @@ Native desktop app for controlling a Vizrt (NewTek) TriCaster, written in Rust w
 
 ## Install
 
-Every push to `main` publishes a GitHub release with a universal macOS app (Apple Silicon and
-Intel) and a 64-bit Windows build. The Mac app is signed with a Developer ID and notarized, so
+Each run of the CI workflow on `main` publishes a GitHub release with a universal macOS app
+(Apple Silicon and Intel) and a 64-bit Windows build. The Mac app is signed with a Developer ID and notarized, so
 it opens like any other download. It can also be installed or updated from Terminal:
 
 ```bash
@@ -102,8 +102,9 @@ printf 'wait 2000\nkey cmd-2\nwait 1000\nscreenshot /tmp/ddr.png\n' |
 
 ## CI and releases
 
-`.github/workflows/ci.yml` lints, tests and builds on macOS and builds for Windows for every push and
-pull request. On `main` it then publishes release `v<version>-build.<run>` with:
+`.github/workflows/ci.yml` runs only when started by hand, from the Actions tab (CI → Run
+workflow) or with `gh workflow run ci.yml`. It lints, tests and builds on macOS and builds for
+Windows. Run on `main`, it then publishes release `v<version>-build.<run>` with:
 
 - `TriCaster-Control-macOS.zip`, the universal app, built by `scripts/bundle-macos.sh`
 - `TriCaster-Control-Windows-x64.zip`, the app's `.exe`
