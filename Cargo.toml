@@ -1,0 +1,48 @@
+[package]
+name = "tricaster-control"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Desktop control surface for a Vizrt (NewTek) TriCaster"
+publish = false
+
+[lib]
+name = "tricaster_control"
+
+[[bin]]
+name = "tricaster-control"
+path = "src/main.rs"
+
+[features]
+# In-process UI driver (clicks, screenshots) for debug builds. See README.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+dirs = "6"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+gpui-kit = "1.0.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "http2"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

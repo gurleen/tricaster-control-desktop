@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a run on main part-way through publishing a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Metal toolchain
+        run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  macos:
+    name: Build for macOS
+    runs-on: macos-latest
+    outputs:
+      notarized: ${{ steps.notarize.outputs.notarized }}
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Metal toolchain
+        run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - name: Build a universal binary
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/tricaster-control \
+            target/aarch64-apple-darwin/release/tricaster-control \
+            target/x86_64-apple-darwin/release/tricaster-control
+      - name: Import the Developer ID certificate
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application[^"]*"' | head -1 | tr -d '"')
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Bundle the app
+        run: BIN=target/universal/tricaster-control BUILD_NUMBER=${{ github.run_number }} scripts/bundle-macos.sh
+      - name: Notarize
+        id: notarize
+        run: |
+          cd target
+          if [ -n "${SIGN_IDENTITY:-}" ] && [ -n "$APPLE_ID" ]; then
+            ditto -c -k --keepParent "TriCaster Control.app" notarize.zip
+            xcrun notarytool submit notarize.zip --wait \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+            xcrun stapler staple "TriCaster Control.app"
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+          ditto -c -k --keepParent "TriCaster Control.app" TriCaster-Control-macOS.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: target/TriCaster-Control-macOS.zip
+          if-no-files-found: error
+
+  windows:
+    name: Build for Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/release/tricaster-control.exe "out/TriCaster Control.exe"
+          Compress-Archive -Path "out/TriCaster Control.exe" -DestinationPath TriCaster-Control-Windows-x64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: TriCaster-Control-Windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish a release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTARIZED: ${{ needs.macos.outputs.notarized }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$version-build.${{ github.run_number }}"
+          sed "s|__REPO__|$GITHUB_REPOSITORY|g" scripts/install-macos.sh > dist/install-macos.sh
+
+          {
+            echo "Built from ${GITHUB_SHA::7}: $(git log -1 --format=%s)"
+            echo
+            echo "## macOS (Apple Silicon and Intel, macOS 13 or later)"
+            echo
+            echo "Install or update from Terminal:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install-macos.sh | sh"
+            echo '```'
+            echo
+            if [ "$NOTARIZED" = "true" ]; then
+              echo "Or download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications."
+            else
+              echo "Or download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications. The app isn't notarized by Apple, so the first time you open a downloaded copy macOS refuses it. Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. Running \`xattr -dr com.apple.quarantine \"/Applications/TriCaster Control.app\"\` does the same."
+            fi
+            echo
+            echo "## Windows (64-bit, Windows 10 or later)"
+            echo
+            echo "Download **TriCaster-Control-Windows-x64.zip**, unzip it and run **TriCaster Control.exe**. If SmartScreen says it protected your PC, click **More info → Run anyway**."
+          } > notes.md
+
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md --latest
