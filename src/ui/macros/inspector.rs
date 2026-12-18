@@ -1,5 +1,7 @@
 //! The right-hand panel: the selected item's time and settings.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -14,7 +16,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{fmt_time, timeline::Timeline};
+use super::{MacroItem, fmt_time, macro_menu, timeline::Timeline};
 use crate::{
     macros::{
         self, Item, Macro, Step,
@@ -389,11 +391,10 @@ impl Inspector {
 
     /// Which macro a "Play Macro" item plays, and a way to open it.
     fn called(&self, m: &Macro, called: &str, all: &[Macro], cx: &mut Context<Self>) -> Div {
-        let choices: Vec<(String, String)> = all
-            .iter()
-            .filter(|other| other.id == called || macros::can_call(all, &m.id, &other.id))
-            .map(|other| (other.id.clone(), display_name(other).to_string()))
-            .collect();
+        let library = Rc::new((
+            self.hub.settings.read(cx).get().macro_folders.clone(),
+            all.to_vec(),
+        ));
         let current =
             macros::find(all, called).map_or("Missing macro".into(), |c| display_name(c).to_string());
         let (this, hub, called) = (cx.entity(), self.hub.clone(), called.to_string());
@@ -410,21 +411,32 @@ impl Inspector {
                             .w_full()
                             .dropdown_menu({
                                 let called = called.clone();
-                                move |menu, _, _| {
-                                    let menu = choices.iter().fold(menu, |menu, (id, name)| {
-                                        let (this, id) = (this.clone(), id.clone());
-                                        menu.item(
-                                            PopupMenuItem::new(name.clone()).checked(id == called).on_click(
-                                                move |_, _, cx| {
-                                                    this.update(cx, |this, cx| {
-                                                        this.edit_item(cx, |item| {
-                                                            item.step = Step::Macro { id: id.clone() };
+                                let caller = m.id.clone();
+                                move |menu, window, cx| {
+                                    let pick: MacroItem = {
+                                        let (this, called, caller, all) =
+                                            (this.clone(), called.clone(), caller.clone(), library.1.clone());
+                                        Rc::new(move |other: &Macro| {
+                                            if other.id != called
+                                                && !macros::can_call(&all, &caller, &other.id)
+                                            {
+                                                return None;
+                                            }
+                                            let (this, id) = (this.clone(), other.id.clone());
+                                            Some(
+                                                PopupMenuItem::new(display_name(other).to_string())
+                                                    .checked(other.id == called)
+                                                    .on_click(move |_, _, cx| {
+                                                        this.update(cx, |this, cx| {
+                                                            this.edit_item(cx, |item| {
+                                                                item.step = Step::Macro { id: id.clone() };
+                                                            })
                                                         })
-                                                    })
-                                                },
-                                            ),
-                                        )
-                                    });
+                                                    }),
+                                            )
+                                        })
+                                    };
+                                    let menu = macro_menu(menu, library.clone(), None, pick, window, cx);
                                     menu.scrollable(true).max_h(px(360.))
                                 }
                             }),

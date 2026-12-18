@@ -7,9 +7,12 @@ mod inspector;
 mod pad;
 mod timeline;
 
+use std::rc::Rc;
+
 use gpui_kit::{
     component::{
         Sizable as _,
+        menu::{PopupMenu, PopupMenuItem},
         tab::{Tab, TabBar},
     },
     *,
@@ -17,7 +20,10 @@ use gpui_kit::{
 
 use super::player::DragLabel;
 use crate::{
-    macros::Step,
+    macros::{
+        Folder, Macro, Step,
+        folders::{self, Entry, folder_name},
+    },
     model::{Hub, MacroView},
 };
 
@@ -79,6 +85,94 @@ pub fn view_switch(hub: &Hub, cx: &App) -> TabBar {
             hub.settings
                 .update(cx, |s, cx| s.edit(cx, |s| s.macro_view = view));
         })
+}
+
+/// A folder on its way into another folder.
+#[derive(Clone)]
+pub struct DraggedFolder {
+    pub id: String,
+    pub label: SharedString,
+}
+
+impl DraggedFolder {
+    pub fn drag_view(&self, cx: &mut App) -> Entity<DragLabel> {
+        cx.new(|_| DragLabel(self.label.clone()))
+    }
+}
+
+/// Makes the menu item for a macro, or leaves the macro out.
+pub type MacroItem = Rc<dyn Fn(&Macro) -> Option<PopupMenuItem>>;
+
+/// Macros as a menu, each folder a submenu. Folders with nothing to pick are
+/// left out.
+pub fn macro_menu(
+    menu: PopupMenu,
+    library: Rc<(Vec<Folder>, Vec<Macro>)>,
+    parent: Option<String>,
+    item: MacroItem,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (all_folders, all_macros) = (&library.0, &library.1);
+    let mut menu = menu;
+    let subfolders = all_folders
+        .iter()
+        .filter(|f| folders::folder_parent(all_folders, f) == parent.as_deref());
+    for f in subfolders {
+        let any = all_macros.iter().any(|m| {
+            folders::macro_parent(all_folders, m).is_some_and(|p| folders::is_within(all_folders, p, &f.id))
+                && item(m).is_some()
+        });
+        if any {
+            let (library, item, id) = (library.clone(), item.clone(), f.id.clone());
+            menu = menu.submenu(folder_name(f).to_string(), window, cx, move |menu, window, cx| {
+                macro_menu(menu, library.clone(), Some(id.clone()), item.clone(), window, cx)
+            });
+        }
+    }
+    for m in all_macros
+        .iter()
+        .filter(|m| folders::macro_parent(all_folders, m) == parent.as_deref())
+    {
+        if let Some(entry) = item(m) {
+            menu = menu.item(entry);
+        }
+    }
+    menu
+}
+
+/// Moves something into the folder picked (none: the top level).
+pub type PickFolder = Rc<dyn Fn(Option<String>, &mut App)>;
+
+/// "Top Level" and every folder by its path, to move something into.
+/// `skip` leaves out a folder and what's inside it.
+pub fn folder_choices(
+    menu: PopupMenu,
+    all: &[Folder],
+    current: Option<&str>,
+    skip: Option<&str>,
+    pick: PickFolder,
+) -> PopupMenu {
+    let top = {
+        let pick = pick.clone();
+        PopupMenuItem::new("Top Level")
+            .checked(current.is_none())
+            .on_click(move |_, _, cx| pick(None, cx))
+    };
+    let mut menu = menu.item(top);
+    for entry in folders::tree(all, &[], true) {
+        let Entry::Folder(f, _) = entry else { continue };
+        if skip.is_some_and(|s| folders::is_within(all, &f.id, s)) {
+            continue;
+        }
+        let (pick, id) = (pick.clone(), f.id.clone());
+        menu = menu.item(
+            PopupMenuItem::new(folders::folder_path(all, &f.id))
+                .checked(current == Some(f.id.as_str()))
+                .on_click(move |_, _, cx| pick(Some(id.clone()), cx)),
+        );
+    }
+    menu
 }
 
 pub struct MacrosPage {

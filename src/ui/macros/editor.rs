@@ -1,13 +1,17 @@
 //! The macro editor: macros and actions on the left, the open macro's
 //! timeline in the middle, the selected item on the right.
 
+use std::{any::Any, rc::Rc};
+
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+        WindowExt as _,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
-        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        notification::Notification,
         scroll::ScrollableElement as _,
     },
     prelude::FluentBuilder as _,
@@ -15,22 +19,48 @@ use gpui_kit::{
 };
 
 use super::{
-    COLORS, DraggedStep,
+    COLORS, DraggedFolder, DraggedStep, PickFolder,
     browser::{ActionBrowser, AddStep},
-    fmt_time,
+    fmt_time, folder_choices,
     inspector::Inspector,
     macro_color,
     timeline::{Timeline, ZOOM_MAX, ZOOM_MIN},
     view_switch,
 };
 use crate::{
-    macros::{self, Macro, Step, display_name, next_name},
+    macros::{
+        self, Entry, Folder, Macro, Step, display_name,
+        folders::{self, folder_name},
+        next_name,
+    },
     model::{Hub, Settings},
     ui::widgets::{Key, caption, color, divider, dot, empty, toolbar},
 };
 
 const SIDEBAR_W: f32 = 248.;
 const INSPECTOR_W: f32 = 280.;
+/// How far each folder level is indented.
+const INDENT: f32 = 14.;
+
+/// Opens a folder and the folders around it, so what's put in it shows.
+fn reveal(s: &mut Settings, folder: Option<&str>) {
+    let mut at = folder.map(str::to_string);
+    for _ in 0..=s.macro_folders.len() {
+        let Some(f) = at.as_deref().and_then(|id| s.folder_mut(id)) else {
+            return;
+        };
+        f.open = true;
+        at = f.parent.clone();
+    }
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
 
 pub struct MacroEditor {
     hub: Hub,
@@ -40,6 +70,11 @@ pub struct MacroEditor {
     name: Entity<InputState>,
     /// The macro whose name the box shows.
     name_of: Option<String>,
+    /// Where New puts things; see `location()`.
+    location: Option<String>,
+    /// The folder whose name is being typed, in `folder_name`.
+    renaming: Option<String>,
+    folder_name: Entity<InputState>,
     _events: Vec<Subscription>,
 }
 
@@ -50,6 +85,7 @@ impl MacroEditor {
         let inspector = cx.new(|cx| Inspector::new(timeline.clone(), window, cx));
         let browser = cx.new(|cx| ActionBrowser::new(window, cx));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Macro name"));
+        let folder_name = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
         let events = vec![
             cx.observe_in(&hub.settings, window, |this, _, window, cx| this.sync(window, cx)),
             cx.observe(&hub.macros, |_, _, cx| cx.notify()),
@@ -71,6 +107,11 @@ impl MacroEditor {
                     }
                 }
             }),
+            cx.subscribe(&folder_name, |this, _, event, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.finish_rename(cx);
+                }
+            }),
         ];
         let mut this = Self {
             hub,
@@ -79,6 +120,9 @@ impl MacroEditor {
             browser,
             name,
             name_of: None,
+            location: None,
+            renaming: None,
+            folder_name,
             _events: events,
         };
         this.sync(window, cx);
@@ -116,24 +160,119 @@ impl MacroEditor {
         cx.notify();
     }
 
-    fn open(&self, id: &str, cx: &mut App) {
+    /// Where New puts things: the folder last clicked, or the open macro's.
+    fn location(&self, cx: &App) -> Option<String> {
+        let all = &self.hub.settings.read(cx).get().macro_folders;
+        self.location
+            .clone()
+            .filter(|id| folders::find_folder(all, id).is_some())
+    }
+
+    fn open(&mut self, id: &str, cx: &mut Context<Self>) {
+        let s = self.hub.settings.read(cx).get();
+        self.location = macros::find(&s.macros, id)
+            .and_then(|m| folders::macro_parent(&s.macro_folders, m))
+            .map(str::to_string);
         let id = id.to_string();
         self.edit(cx, |s| s.open_macro = Some(id));
     }
 
-    fn new_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut m = Macro::named(next_name(&self.hub.settings.read(cx).get().macros));
-        m.color = self.hub.settings.read(cx).get().macros.len() % COLORS.len();
+    fn new_macro(&mut self, folder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.hub.settings.read(cx).get();
+        let mut m = Macro::named(next_name(&s.macros));
+        m.color = s.macros.len() % COLORS.len();
+        m.folder = folder.clone();
         let id = m.id.clone();
+        self.location = folder.clone();
         self.edit(cx, |s| {
             s.macros.push(m);
             s.open_macro = Some(id);
+            reveal(s, folder.as_deref());
         });
         self.sync(window, cx);
         self.name.update(cx, |i, cx| {
             i.focus(window, cx);
             i.select_all(window, cx);
         });
+    }
+
+    fn new_folder(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let all = &self.hub.settings.read(cx).get().macro_folders;
+        let f = Folder::named(folders::next_folder_name(all, parent.as_deref()), parent.clone());
+        let id = f.id.clone();
+        self.edit(cx, |s| {
+            s.macro_folders.push(f);
+            reveal(s, parent.as_deref());
+        });
+        self.location = Some(id.clone());
+        self.start_rename(&id, window, cx);
+    }
+
+    fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let all = &self.hub.settings.read(cx).get().macro_folders;
+        let name = folders::find_folder(all, id)
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        self.renaming = Some(id.to_string());
+        self.folder_name.update(cx, |i, cx| {
+            i.set_value(name, window, cx);
+            i.focus(window, cx);
+            i.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
+        let name = self.folder_name.read(cx).value().trim().to_string();
+        if !name.is_empty() {
+            self.edit(cx, |s| {
+                if let Some(f) = s.folder_mut(&id) {
+                    f.name = name;
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.location = Some(id.to_string());
+        let id = id.to_string();
+        self.edit(cx, |s| {
+            if let Some(f) = s.folder_mut(&id) {
+                f.open = !f.open;
+            }
+        });
+    }
+
+    fn move_macro_to(&self, id: &str, folder: Option<String>, before: Option<String>, cx: &mut App) {
+        let id = id.to_string();
+        self.edit(cx, |s| {
+            folders::move_macro(&mut s.macros, &id, folder.clone(), before.as_deref());
+            reveal(s, folder.as_deref());
+        });
+    }
+
+    /// False when that would put the folder inside itself.
+    fn move_folder_to(&self, id: &str, parent: Option<String>, before: Option<String>, cx: &mut App) -> bool {
+        let all = &self.hub.settings.read(cx).get().macro_folders;
+        if parent.as_deref().is_some_and(|p| folders::is_within(all, p, id)) {
+            return false;
+        }
+        let id = id.to_string();
+        self.edit(cx, |s| {
+            folders::move_folder(&mut s.macro_folders, &id, parent.clone(), before.as_deref());
+            reveal(s, parent.as_deref());
+        });
+        true
+    }
+
+    fn drop_folder(&self, id: &str, parent: Option<String>, window: &mut Window, cx: &mut App) {
+        if !self.move_folder_to(id, parent, None, cx) {
+            window.push_notification(Notification::warning("A folder can't go inside itself."), cx);
+        }
     }
 
     fn duplicate(&self, id: &str, cx: &mut App) {
@@ -148,12 +287,16 @@ impl MacroEditor {
 
     fn shift(&self, id: &str, down: bool, cx: &mut App) {
         self.edit(cx, |s| {
-            let Some(i) = s.macros.iter().position(|m| m.id == id) else {
-                return;
-            };
-            let to = if down { i + 1 } else { i.wrapping_sub(1) };
-            if to < s.macros.len() {
-                s.macros.swap(i, to);
+            if let Some((i, j)) = folders::macro_neighbour(&s.macro_folders, &s.macros, id, down) {
+                s.macros.swap(i, j);
+            }
+        });
+    }
+
+    fn shift_folder(&self, id: &str, down: bool, cx: &mut App) {
+        self.edit(cx, |s| {
+            if let Some((i, j)) = folders::folder_neighbour(&s.macro_folders, id, down) {
+                s.macro_folders.swap(i, j);
             }
         });
     }
@@ -199,35 +342,245 @@ impl MacroEditor {
         .detach();
     }
 
+    /// Deletes a folder but keeps what's in it: that moves up a level.
+    fn delete_folder(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.hub.settings.read(cx).get();
+        let all = &s.macro_folders;
+        let Some(f) = folders::find_folder(all, id) else {
+            return;
+        };
+        let macros = folders::macro_count(all, &s.macros, id);
+        let inner = all
+            .iter()
+            .filter(|o| o.id != id && folders::is_within(all, &o.id, id))
+            .count();
+        let to = folders::folder_parent(all, f).map_or("the top level".to_string(), |p| {
+            format!("“{}”", folders::folder_path(all, p))
+        });
+        let title = format!("Delete the folder “{}”?", folder_name(f));
+        let id = id.to_string();
+        if macros == 0 && inner == 0 {
+            self.edit(cx, |s| {
+                folders::delete_folder(&mut s.macro_folders, &mut s.macros, &id)
+            });
+            return;
+        }
+        let contents = match (macros, inner) {
+            (m, 0) => plural(m, "macro"),
+            (0, f) => plural(f, "folder"),
+            (m, f) => format!("{} and {}", plural(m, "macro"), plural(f, "folder")),
+        };
+        let detail = format!("The {contents} in it move to {to}. No macros are deleted.");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Delete Folder", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| {
+                    this.edit(cx, |s| {
+                        folders::delete_folder(&mut s.macro_folders, &mut s.macros, &id)
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
     // ---- drawing --------------------------------------------------------------------
+
+    fn folder_row(
+        &self,
+        f: &Folder,
+        depth: usize,
+        all: &Rc<Vec<Folder>>,
+        list: &[Macro],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (accent, muted) = (theme.accent, theme.muted_foreground);
+        let id = f.id.clone();
+        let renaming = self.renaming.as_deref() == Some(id.as_str());
+        let here = self.location(cx).as_deref() == Some(id.as_str());
+        let count = folders::macro_count(all, list, &id);
+        let (up, down) = (
+            folders::folder_neighbour(all, &id, false).is_some(),
+            folders::folder_neighbour(all, &id, true).is_some(),
+        );
+        let menu = {
+            let (editor, id, all) = (cx.entity(), id.clone(), all.clone());
+            let parent = folders::find_folder(&all, &id)
+                .and_then(|f| folders::folder_parent(&all, f))
+                .map(str::to_string);
+            move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+                let item = |label: &'static str, act: fn(&mut MacroEditor, &str, &mut Window, &mut Context<MacroEditor>)| {
+                    let (editor, id) = (editor.clone(), id.clone());
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| editor.update(cx, |e, cx| act(e, &id, window, cx)))
+                };
+                let pick: PickFolder = {
+                    let (editor, id) = (editor.clone(), id.clone());
+                    Rc::new(move |to, cx| {
+                        editor.update(cx, |e, cx| e.move_folder_to(&id, to, None, cx));
+                    })
+                };
+                let (all, parent, id) = (all.clone(), parent.clone(), id.clone());
+                menu.item(item("New Macro Here", |e, id, window, cx| {
+                    e.new_macro(Some(id.into()), window, cx)
+                }))
+                .item(item("New Folder Inside", |e, id, window, cx| {
+                    e.new_folder(Some(id.into()), window, cx)
+                }))
+                .item(item("Rename", |_, id, window, cx| {
+                    let id = id.to_string();
+                    cx.defer_in(window, move |e, window, cx| e.start_rename(&id, window, cx));
+                }))
+                .separator()
+                .item(item("Move Up", |e, id, _, cx| e.shift_folder(id, false, cx)).disabled(!up))
+                .item(item("Move Down", |e, id, _, cx| e.shift_folder(id, true, cx)).disabled(!down))
+                .submenu("Move To", window, cx, move |menu, _, _| {
+                    folder_choices(menu, &all, parent.as_deref(), Some(&id), pick.clone())
+                })
+                .separator()
+                .item(
+                    item("Delete Folder…", |e, id, window, cx| {
+                        e.delete_folder(id, window, cx)
+                    })
+                    .danger(),
+                )
+            }
+        };
+        let name: AnyElement = if renaming {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&self.folder_name).xsmall().aria_label("Folder name"))
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_medium()
+                .child(folder_name(f).to_string())
+                .into_any_element()
+        };
+        let dragged = DraggedFolder {
+            id: id.clone(),
+            label: folder_name(f).to_string().into(),
+        };
+        let (on_step, on_folder, on_click) = (id.clone(), id.clone(), id.clone());
+        let droppable = {
+            let (all, id) = (all.clone(), id.clone());
+            move |value: &dyn Any, _: &mut Window, _: &mut App| {
+                if let Some(d) = value.downcast_ref::<DraggedStep>() {
+                    matches!(d.step, Step::Macro { .. })
+                } else if let Some(d) = value.downcast_ref::<DraggedFolder>() {
+                    !folders::is_within(&all, &id, &d.id)
+                } else {
+                    false
+                }
+            }
+        };
+        div()
+            .id(SharedString::from(format!("folder:{id}")))
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(28.))
+            .pl(px(4. + depth as f32 * INDENT))
+            .pr_2()
+            .text_xs()
+            .when(here, |el| el.bg(accent.opacity(0.25)))
+            .hover(|s| s.bg(accent.opacity(0.5)))
+            .child(
+                Icon::new(if f.open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(12.))
+                .text_color(muted),
+            )
+            .child(
+                Icon::new(if f.open {
+                    IconName::FolderOpen
+                } else {
+                    IconName::Folder
+                })
+                .size(px(14.))
+                .text_color(muted),
+            )
+            .child(name)
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .child(count.to_string()),
+            )
+            .when(!renaming, |el| {
+                el.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    // A double-click's second click undoes its first, then renames.
+                    this.toggle_folder(&on_click, cx);
+                    if e.click_count() == 2 {
+                        this.start_rename(&on_click, window, cx);
+                    }
+                }))
+                .on_drag(dragged, |f, _, _, cx| f.drag_view(cx))
+            })
+            .drag_over::<DraggedStep>(move |s, _, _, _| s.bg(accent))
+            .drag_over::<DraggedFolder>(move |s, _, _, _| s.bg(accent))
+            .can_drop(droppable)
+            .on_drop(cx.listener(move |this, d: &DraggedStep, _, cx| {
+                if let Step::Macro { id } = &d.step {
+                    this.move_macro_to(id, Some(on_step.clone()), None, cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedFolder, window, cx| {
+                this.drop_folder(&d.id, Some(on_folder.clone()), window, cx);
+            }))
+            .context_menu(menu)
+            .into_any_element()
+    }
 
     fn macro_row(
         &self,
-        index: usize,
         m: &Macro,
-        count: usize,
+        depth: usize,
+        all: &Rc<Vec<Folder>>,
+        list: &[Macro],
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let all = &self.hub.settings.read(cx).get().macros;
-        let length = macros::length_ms(all, &m.id);
+        let (accent, primary) = (theme.accent, theme.primary);
+        let length = macros::length_ms(list, &m.id);
         let runner = self.hub.macros.read(cx);
         let progress = runner.progress(&m.id);
         let id = m.id.clone();
+        let folder = folders::macro_parent(all, m).map(str::to_string);
+        let (up, down) = (
+            folders::macro_neighbour(all, list, &id, false).is_some(),
+            folders::macro_neighbour(all, list, &id, true).is_some(),
+        );
         let dragged = DraggedStep {
             step: Step::Macro { id: id.clone() },
             label: display_name(m).to_string().into(),
         };
         let menu = {
-            let (editor, id) = (cx.entity(), id.clone());
-            move |menu: component::menu::PopupMenu,
-                  _: &mut Window,
-                  _: &mut Context<component::menu::PopupMenu>| {
+            let (editor, id, all, folder) = (cx.entity(), id.clone(), all.clone(), folder.clone());
+            move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                 let item = |label: &'static str, act: fn(&mut MacroEditor, &str, &mut Window, &mut Context<MacroEditor>)| {
                     let (editor, id) = (editor.clone(), id.clone());
                     PopupMenuItem::new(label).on_click(move |_, window, cx| editor.update(cx, |e, cx| act(e, &id, window, cx)))
                 };
+                let pick: PickFolder = {
+                    let (editor, id) = (editor.clone(), id.clone());
+                    Rc::new(move |to, cx| editor.update(cx, |e, cx| e.move_macro_to(&id, to, None, cx)))
+                };
+                let (all, folder) = (all.clone(), folder.clone());
                 menu.item(item("Play", |e, id, _, cx| {
                     e.hub.macros.update(cx, |r, cx| r.play(id, cx))
                 }))
@@ -236,22 +589,30 @@ impl MacroEditor {
                 }))
                 .separator()
                 .item(item("Duplicate", |e, id, _, cx| e.duplicate(id, cx)))
-                .item(item("Move Up", |e, id, _, cx| e.shift(id, false, cx)).disabled(index == 0))
-                .item(item("Move Down", |e, id, _, cx| e.shift(id, true, cx)).disabled(index + 1 == count))
+                .item(item("Move Up", |e, id, _, cx| e.shift(id, false, cx)).disabled(!up))
+                .item(item("Move Down", |e, id, _, cx| e.shift(id, true, cx)).disabled(!down))
+                .submenu("Move To", window, cx, move |menu, _, _| {
+                    folder_choices(menu, &all, folder.as_deref(), None, pick.clone())
+                })
                 .separator()
                 .item(item("Delete…", |e, id, window, cx| e.delete(id, window, cx)).danger())
             }
         };
+        let (on_step, on_folder, on_click) = (id.clone(), folder.clone(), id.clone());
+        let step_folder = folder.clone();
         div()
             .id(SharedString::from(format!("macro:{id}")))
             .flex()
             .items_center()
             .gap_2()
             .h(px(36.))
-            .px_2()
+            .pl(px(8. + depth as f32 * INDENT))
+            .pr_2()
             .text_xs()
-            .when(open, |el| el.bg(theme.accent))
-            .hover(|s| s.bg(theme.accent.opacity(0.6)))
+            .border_t_2()
+            .border_color(transparent_black())
+            .when(open, |el| el.bg(accent))
+            .hover(|s| s.bg(accent.opacity(0.6)))
             .child(dot(rgb(macro_color(m.color))).size(px(10.)))
             .child(
                 div()
@@ -284,21 +645,48 @@ impl MacroEditor {
                     })),
             )
             .on_drag(dragged, |step, _, _, cx| step.drag_view(cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(&id, cx)))
+            // A macro dropped here goes just above this one; a folder, into this one's folder.
+            .drag_over::<DraggedStep>(move |s, _, _, _| s.border_color(primary))
+            .drag_over::<DraggedFolder>(move |s, _, _, _| s.bg(accent.opacity(0.6)))
+            .can_drop(|value, _, _| {
+                value
+                    .downcast_ref::<DraggedStep>()
+                    .is_none_or(|d| matches!(d.step, Step::Macro { .. }))
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedStep, _, cx| {
+                if let Step::Macro { id } = &d.step {
+                    this.move_macro_to(id, step_folder.clone(), Some(on_step.clone()), cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedFolder, window, cx| {
+                this.drop_folder(&d.id, on_folder.clone(), window, cx);
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(&on_click, cx)))
             .context_menu(menu)
             .into_any_element()
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.hub.settings.read(cx).get();
+        let all = Rc::new(s.macro_folders.clone());
         let list = s.macros.clone();
         let open = self.open_id(cx);
-        let rows: Vec<_> = list
-            .iter()
-            .enumerate()
-            .map(|(i, m)| self.macro_row(i, m, list.len(), open.as_deref() == Some(&m.id), cx))
+        let rows: Vec<_> = folders::tree(&all, &list, false)
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Folder(f, depth) => self.folder_row(f, depth, &all, &list, cx),
+                Entry::Macro(m, depth) => {
+                    self.macro_row(m, depth, &all, &list, open.as_deref() == Some(&m.id), cx)
+                }
+            })
             .collect();
+        let location = self.location(cx);
+        let place = location
+            .as_deref()
+            .map(|id| format!(" in “{}”", folders::folder_path(&all, id)))
+            .unwrap_or_default();
         let theme = cx.theme();
+        let accent = theme.accent;
         let header = |title: &'static str| {
             div()
                 .flex()
@@ -312,6 +700,7 @@ impl MacroEditor {
                 .font_medium()
                 .child(div().flex_1().child(title))
         };
+        let empty_list = list.is_empty() && all.is_empty();
         div()
             .flex()
             .flex_col()
@@ -322,14 +711,28 @@ impl MacroEditor {
             .border_color(theme.border)
             .bg(theme.group_box)
             .child(
-                header("Macros").child(
-                    Button::new("new-macro")
-                        .icon(IconName::Plus)
-                        .label("New")
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(|this, _, window, cx| this.new_macro(window, cx))),
-                ),
+                header("Macros")
+                    .child(
+                        Button::new("new-folder")
+                            .icon(IconName::Folder)
+                            .xsmall()
+                            .ghost()
+                            .tooltip(format!("New folder{place}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.new_folder(this.location(cx), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("new-macro")
+                            .icon(IconName::Plus)
+                            .label("New")
+                            .xsmall()
+                            .ghost()
+                            .tooltip(format!("New macro{place}"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_macro(this.location(cx), window, cx)
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -341,10 +744,39 @@ impl MacroEditor {
                         div()
                             .id("macro-list")
                             .size_full()
-                            .when(rows.is_empty(), |el| {
+                            .flex()
+                            .flex_col()
+                            .when(empty_list, |el| {
                                 el.child(empty("No macros yet. Press New to make one.", cx))
                             })
                             .children(rows)
+                            .child(
+                                // Below the rows: click to make new things at the top
+                                // level, drop to move things there.
+                                div()
+                                    .id("macro-list-end")
+                                    .flex_1()
+                                    .min_h(px(36.))
+                                    .drag_over::<DraggedStep>(move |s, _, _, _| s.bg(accent.opacity(0.4)))
+                                    .drag_over::<DraggedFolder>(move |s, _, _, _| s.bg(accent.opacity(0.4)))
+                                    .can_drop(|value, _, _| {
+                                        value
+                                            .downcast_ref::<DraggedStep>()
+                                            .is_none_or(|d| matches!(d.step, Step::Macro { .. }))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.location = None;
+                                        cx.notify();
+                                    }))
+                                    .on_drop(cx.listener(|this, d: &DraggedStep, _, cx| {
+                                        if let Step::Macro { id } = &d.step {
+                                            this.move_macro_to(id, None, None, cx);
+                                        }
+                                    }))
+                                    .on_drop(cx.listener(|this, d: &DraggedFolder, window, cx| {
+                                        this.drop_folder(&d.id, None, window, cx);
+                                    })),
+                            )
                             .overflow_y_scrollbar(),
                     ),
             )
@@ -499,7 +931,9 @@ impl Render for MacroEditor {
                         .label("New Macro")
                         .small()
                         .primary()
-                        .on_click(cx.listener(|this, _, window, cx| this.new_macro(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_macro(this.location(cx), window, cx)
+                        })),
                 ),
             )
         };

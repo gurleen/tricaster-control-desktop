@@ -60,6 +60,10 @@ Outside macOS, use Ctrl in place of ⌘.
 - **Macros:** drag actions from the list onto a track, or double-click one to add it at the
   playhead. Drag a macro from the Macros list to make it call that macro. Click an item to edit it;
   drag it to move it. Space plays from the playhead, Delete removes, arrows nudge, ⌘D duplicates.
+- **Folders:** the folder button next to New makes a folder; folders can hold folders. Drag macros
+  and folders onto a folder to move them in, onto a macro to put them just above it, or onto the
+  empty space below the list to move them to the top level. Double-click a folder to rename it.
+  Deleting a folder keeps what was in it.
 - **Pad:** click a key to play or stop its macro. Edit Pad lets you drag macros onto keys, swap
   keys, add pages and change the grid size.
 - Right-click faders, memories, clips, tiles, timeline items and pad keys for more.
@@ -83,7 +87,7 @@ the app still works.
 | --- | --- |
 | `src/tricaster` | Protocol: connection, shortcuts, mixer, players, meters, video. No UI. |
 | `src/audio` | Fader curve, fades, snapshots |
-| `src/macros` | Macros, the pad, and the catalog of actions; no UI |
+| `src/macros` | Macros, their folders, the pad, and the catalog of actions; no UI |
 | `src/model` | Shared app state (`Hub`) the views observe |
 | `src/ui` | Windows, pages, menus |
 | `config/shortcuts_cfg.xml` | The TriCaster's own list of shortcuts; a test checks ours against it |

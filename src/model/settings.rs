@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::snapshot::Snapshot,
-    macros::{Macro, Pad},
+    macros::{Folder, Macro, Pad},
     tricaster::Channel,
 };
 
@@ -63,6 +63,7 @@ pub struct Settings {
     pub ddr_thumbnails: bool,
     pub multiview: MultiviewSettings,
     pub macros: Vec<Macro>,
+    pub macro_folders: Vec<Folder>,
     pub pad: Pad,
     pub macro_view: MacroView,
     /// The macro open in the editor.
@@ -92,6 +93,7 @@ impl Default for Settings {
             ddr_thumbnails: true,
             multiview: MultiviewSettings::default(),
             macros: vec![],
+            macro_folders: vec![],
             pad: Pad::default(),
             macro_view: MacroView::Editor,
             open_macro: None,
@@ -123,6 +125,10 @@ impl Settings {
 
     pub fn macro_mut(&mut self, id: &str) -> Option<&mut Macro> {
         self.macros.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn folder_mut(&mut self, id: &str) -> Option<&mut Folder> {
+        self.macro_folders.iter_mut().find(|f| f.id == id)
     }
 }
 

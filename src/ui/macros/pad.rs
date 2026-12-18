@@ -2,22 +2,27 @@
 //! stop its macro. The pages are laid out like a Stream Deck, key for key, so
 //! one can mirror them later.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState},
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement as _,
     },
     prelude::FluentBuilder as _,
     *,
 };
 
-use super::{DraggedStep, fmt_time, macro_color, view_switch};
+use super::{DraggedStep, MacroItem, fmt_time, macro_color, macro_menu, view_switch};
 use crate::{
-    macros::{self, MAX_PAD_SIDE, Macro, Pad, PadKey, PadPage, Step, display_name},
+    macros::{
+        self, Entry, MAX_PAD_SIDE, Macro, Pad, PadKey, PadPage, Step, display_name,
+        folders::{self, folder_name},
+    },
     model::{Hub, MacroView, Settings},
     ui::{
         player::DragLabel,
@@ -271,13 +276,11 @@ impl PadView {
             .text_center();
         let menu = {
             let (view, hub, macro_id) = (cx.entity(), self.hub.clone(), m.as_ref().map(|m| m.id.clone()));
-            let choices: Vec<(String, String)> = all
-                .iter()
-                .map(|m| (m.id.clone(), display_name(m).to_string()))
-                .collect();
-            move |menu: component::menu::PopupMenu,
-                  _: &mut Window,
-                  _: &mut Context<component::menu::PopupMenu>| {
+            let library = Rc::new((
+                self.hub.settings.read(cx).get().macro_folders.clone(),
+                all.to_vec(),
+            ));
+            move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                 let menu = match macro_id.clone() {
                     Some(id) => {
                         let (hub, view) = (hub.clone(), view.clone());
@@ -299,16 +302,20 @@ impl PadView {
                     None => menu,
                 };
                 let menu = menu.label("Play on this key");
-                let menu = choices.iter().fold(menu, |menu, (id, name)| {
-                    let (view, id) = (view.clone(), id.clone());
-                    menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(macro_id.as_deref() == Some(id.as_str()))
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |v, cx| v.assign(index, Some(id.clone()), cx))
-                            }),
-                    )
-                });
+                let pick: MacroItem = {
+                    let (view, current) = (view.clone(), macro_id.clone());
+                    Rc::new(move |m: &Macro| {
+                        let (view, id) = (view.clone(), m.id.clone());
+                        Some(
+                            PopupMenuItem::new(display_name(m).to_string())
+                                .checked(current.as_deref() == Some(m.id.as_str()))
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |v, cx| v.assign(index, Some(id.clone()), cx))
+                                }),
+                        )
+                    })
+                };
+                let menu = macro_menu(menu, library.clone(), None, pick, window, cx);
                 menu.scrollable(true).max_h(px(400.))
             }
         };
@@ -389,28 +396,92 @@ impl PadView {
         .into_any_element()
     }
 
-    /// Macros to drag onto keys while editing.
+    /// Macros to drag onto keys while editing, in their folders.
     fn palette(&self, all: &[Macro], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let rows = all.iter().map(|m| {
-            let dragged = DraggedStep {
-                step: Step::Macro { id: m.id.clone() },
-                label: display_name(m).to_string().into(),
-            };
-            div()
-                .id(SharedString::from(format!("palette:{}", m.id)))
-                .flex()
-                .items_center()
-                .gap_2()
-                .h(px(30.))
-                .px_2()
-                .text_xs()
-                .cursor_grab()
-                .hover(|s| s.bg(theme.accent.opacity(0.6)))
-                .child(dot(rgb(macro_color(m.color))).size(px(10.)))
-                .child(div().truncate().child(display_name(m).to_string()))
-                .on_drag(dragged, |step, _, _, cx| step.drag_view(cx))
-        });
+        let (accent, muted) = (theme.accent, theme.muted_foreground);
+        let all_folders = self.hub.settings.read(cx).get().macro_folders.clone();
+        let rows: Vec<AnyElement> = folders::tree(&all_folders, all, false)
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Folder(f, depth) => {
+                    let (hub, id) = (self.hub.clone(), f.id.clone());
+                    div()
+                        .id(SharedString::from(format!("palette-folder:{}", f.id)))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(28.))
+                        .pl(px(4. + depth as f32 * 14.))
+                        .pr_2()
+                        .text_xs()
+                        .hover(|s| s.bg(accent.opacity(0.6)))
+                        .child(
+                            Icon::new(if f.open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(12.))
+                            .text_color(muted),
+                        )
+                        .child(
+                            Icon::new(if f.open {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::Folder
+                            })
+                            .size(px(14.))
+                            .text_color(muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_medium()
+                                .child(folder_name(f).to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(muted)
+                                .child(folders::macro_count(&all_folders, all, &f.id).to_string()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            hub.settings.update(cx, |s, cx| {
+                                s.edit(cx, |s| {
+                                    if let Some(f) = s.folder_mut(&id) {
+                                        f.open = !f.open;
+                                    }
+                                })
+                            })
+                        })
+                        .into_any_element()
+                }
+                Entry::Macro(m, depth) => {
+                    let dragged = DraggedStep {
+                        step: Step::Macro { id: m.id.clone() },
+                        label: display_name(m).to_string().into(),
+                    };
+                    div()
+                        .id(SharedString::from(format!("palette:{}", m.id)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(30.))
+                        .pl(px(8. + depth as f32 * 14.))
+                        .pr_2()
+                        .text_xs()
+                        .cursor_grab()
+                        .hover(|s| s.bg(accent.opacity(0.6)))
+                        .child(dot(rgb(macro_color(m.color))).size(px(10.)))
+                        .child(div().truncate().child(display_name(m).to_string()))
+                        .on_drag(dragged, |step, _, _, cx| step.drag_view(cx))
+                        .into_any_element()
+                }
+            })
+            .collect();
         div()
             .flex()
             .flex_col()

@@ -2,6 +2,7 @@
 //! plays them. Plain data; the runner is in `model::macros`.
 
 pub mod catalog;
+pub mod folders;
 
 use std::collections::BTreeMap;
 
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::tricaster::shortcut::Wire;
 use catalog::Catalog;
+pub use folders::{Entry, Folder};
 
 /// How deep macros may call macros. Cycles are refused when editing, so this
 /// only guards against a hand-edited settings file.
@@ -24,6 +26,9 @@ pub struct Macro {
     /// Tracks shown in the editor. Items on the same track can still overlap.
     pub tracks: usize,
     pub items: Vec<Item>,
+    /// The folder it's in; none for the top level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl Default for Macro {
@@ -34,6 +39,7 @@ impl Default for Macro {
             color: 0,
             tracks: 3,
             items: vec![],
+            folder: None,
         }
     }
 }
