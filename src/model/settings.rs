@@ -4,7 +4,11 @@ use anyhow::Context as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::snapshot::Snapshot, tricaster::Channel};
+use crate::{
+    audio::snapshot::Snapshot,
+    macros::{Macro, Pad},
+    tricaster::Channel,
+};
 
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 pub const PREVIEW_RATES: [u32; 4] = [0, 1, 2, 5];
@@ -18,6 +22,16 @@ pub enum Page {
     Audio,
     Ddr,
     Multiview,
+    Macros,
+}
+
+/// The two halves of the Macros page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MacroView {
+    #[default]
+    Editor,
+    Pad,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,6 +62,11 @@ pub struct Settings {
     pub ddr_preview_fps: u32,
     pub ddr_thumbnails: bool,
     pub multiview: MultiviewSettings,
+    pub macros: Vec<Macro>,
+    pub pad: Pad,
+    pub macro_view: MacroView,
+    /// The macro open in the editor.
+    pub open_macro: Option<String>,
     pub window: Option<WindowPlace>,
 }
 
@@ -72,6 +91,10 @@ impl Default for Settings {
             ddr_preview_fps: 2,
             ddr_thumbnails: true,
             multiview: MultiviewSettings::default(),
+            macros: vec![],
+            pad: Pad::default(),
+            macro_view: MacroView::Editor,
+            open_macro: None,
             window: None,
         }
     }
@@ -96,6 +119,10 @@ impl Settings {
 
     pub fn snapshot_mut(&mut self, id: &str) -> Option<&mut Snapshot> {
         self.snapshots.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn macro_mut(&mut self, id: &str) -> Option<&mut Macro> {
+        self.macros.iter_mut().find(|m| m.id == id)
     }
 }
 

@@ -4,8 +4,8 @@ use gpui_kit::{component::input, *};
 
 use super::{
     About, CaptureSnapshot, ClearSolo, CloseWindow, Minimize, OpenMultiviewWindow, OpenSettings, Quit,
-    ShowAudio, ShowDdr, ShowMultiview, StopDdrs, StopFades, ToggleFullscreen, ToggleSnapshots, ToggleSound,
-    UseMemory, Zoom, audio, ddr, multiview, settings, snapshots,
+    ShowAudio, ShowDdr, ShowMacros, ShowMultiview, StopDdrs, StopFades, StopMacros, ToggleFullscreen,
+    ToggleSnapshots, ToggleSound, UseMemory, Zoom, audio, ddr, multiview, settings, snapshots,
 };
 use crate::{
     model::{Hub, Page, Settings},
@@ -32,6 +32,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(main_key!("1"), ShowAudio, None),
         KeyBinding::new(main_key!("2"), ShowDdr, None),
         KeyBinding::new(main_key!("3"), ShowMultiview, None),
+        KeyBinding::new(main_key!("4"), ShowMacros, None),
         KeyBinding::new(main_key!("shift-m"), OpenMultiviewWindow, None),
         KeyBinding::new(main_key!("alt-s"), ToggleSnapshots, None),
         KeyBinding::new(main_key!("alt-p"), ToggleSound, None),
@@ -63,6 +64,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ShowAudio, cx| edit(cx, |s| s.page = Page::Audio));
     cx.on_action(|_: &ShowDdr, cx| edit(cx, |s| s.page = Page::Ddr));
     cx.on_action(|_: &ShowMultiview, cx| edit(cx, |s| s.page = Page::Multiview));
+    cx.on_action(|_: &ShowMacros, cx| edit(cx, |s| s.page = Page::Macros));
     cx.on_action(|_: &OpenMultiviewWindow, cx| multiview::open_window(cx));
     // These belong to the mixer, so they bring it up.
     cx.on_action(|_: &ToggleSnapshots, cx| {
@@ -86,6 +88,7 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &StopFades, cx| Hub::get(cx).fades.update(cx, |f, cx| f.stop_all(cx)));
     cx.on_action(|_: &StopDdrs, cx| ddr::stop_all(cx));
+    cx.on_action(|_: &StopMacros, cx| Hub::get(cx).macros.update(cx, |m, cx| m.stop_all(cx)));
     cx.on_action(|action: &UseMemory, cx| audio::memory(action.slot, action.store, cx));
 
     // Check marks are part of the menu, so it is rebuilt when they change.
@@ -141,6 +144,7 @@ fn menus((page, snapshots, sound): (Page, bool, bool)) -> Vec<Menu> {
             MenuItem::action("Audio", ShowAudio).checked(page == Page::Audio),
             MenuItem::action("DDR", ShowDdr).checked(page == Page::Ddr),
             MenuItem::action("Multiview", ShowMultiview).checked(page == Page::Multiview),
+            MenuItem::action("Macros", ShowMacros).checked(page == Page::Macros),
             MenuItem::separator(),
             MenuItem::action("Snapshots", ToggleSnapshots).checked(snapshots),
             MenuItem::action("Sound Player", ToggleSound).checked(sound),
@@ -157,7 +161,10 @@ fn menus((page, snapshots, sound): (Page, bool, bool)) -> Vec<Menu> {
             MenuItem::action("Capture Snapshot", CaptureSnapshot),
             MenuItem::action("Stop All Fades", StopFades),
         ]),
-        Menu::new("Playback").items([MenuItem::action("Stop All DDRs", StopDdrs)]),
+        Menu::new("Playback").items([
+            MenuItem::action("Stop All DDRs", StopDdrs),
+            MenuItem::action("Stop All Macros", StopMacros),
+        ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),

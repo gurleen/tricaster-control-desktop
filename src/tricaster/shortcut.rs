@@ -18,6 +18,8 @@ pub enum Shortcut {
     RecallMemory(usize),
     RescanMedia,
     Player(Player, PlayerCommand),
+    /// Any shortcut, as macros build them from the catalog.
+    Raw(Wire),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +70,7 @@ impl std::fmt::Display for Value {
 pub struct Wire {
     pub name: String,
     pub value: Option<Value>,
-    pub entries: Vec<(&'static str, Value)>,
+    pub entries: Vec<(String, Value)>,
 }
 
 impl Wire {
@@ -120,6 +122,7 @@ impl Shortcut {
             Self::RecallMemory(i) => ("audiomixer_load_from_emem".into(), Some(Int(*i))),
             Self::RescanMedia => ("request_filebrowser_update".into(), None),
             Self::Player(p, cmd) => return cmd.wire(*p),
+            Self::Raw(wire) => return wire.clone(),
         };
         Wire {
             name,
@@ -146,13 +149,13 @@ impl PlayerCommand {
             Self::SelectClip(i) => ("select_clip", Some(Int(*i))),
             Self::MoveSelected { earlier } => ("move_selected", Some(Bool(*earlier))),
             Self::PlayFile(path) => {
-                entries.push(("path", Text(path.clone())));
+                entries.push(("path".into(), Text(path.clone())));
                 ("play_file", None)
             }
             Self::AddFile(path) => {
-                entries.push(("filename", Text(path.clone())));
-                entries.push(("current", Bool(true)));
-                entries.push(("select", Bool(false)));
+                entries.push(("filename".into(), Text(path.clone())));
+                entries.push(("current".into(), Bool(true)));
+                entries.push(("select".into(), Bool(false)));
                 ("add_to_playlist", None)
             }
             Self::ToggleLoop => ("loop_mode_toggle", None),
@@ -168,18 +171,18 @@ impl PlayerCommand {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::*;
 
-    struct Spec {
-        value: String,
-        entries: HashMap<String, String>,
+    pub(crate) struct Spec {
+        pub value: String,
+        pub entries: HashMap<String, String>,
     }
 
     /// Every shortcut in shortcuts_cfg.xml, with groups expanded.
-    fn config() -> HashMap<String, Vec<Spec>> {
+    pub(crate) fn config() -> HashMap<String, Vec<Spec>> {
         let xml = include_str!("../../config/shortcuts_cfg.xml");
         let doc = super::super::xml::parse(xml).unwrap();
         let spec = |n: roxmltree::Node| Spec {
@@ -223,7 +226,7 @@ mod tests {
         out
     }
 
-    fn accepts(tag: &str, value: Option<&Value>) -> bool {
+    pub(crate) fn accepts(tag: &str, value: Option<&Value>) -> bool {
         match value {
             None => matches!(tag, "void" | "unknown" | "string"),
             Some(Value::Bool(_)) => matches!(tag, "bool" | "unknown"),
@@ -284,7 +287,7 @@ mod tests {
                         && wire
                             .entries
                             .iter()
-                            .all(|(k, v)| spec.entries.get(*k).is_some_and(|t| accepts(t, Some(v))))
+                            .all(|(k, v)| spec.entries.get(k).is_some_and(|t| accepts(t, Some(v))))
                 })
             });
             if !ok {

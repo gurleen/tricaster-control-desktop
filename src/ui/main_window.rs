@@ -17,6 +17,7 @@ use super::{
     CloseWindow, OpenSettings,
     audio::AudioPage,
     ddr::DdrPage,
+    macros::MacrosPage,
     multiview::Multiview,
     widgets::{color, dot, warning},
 };
@@ -25,10 +26,11 @@ use crate::{
     tricaster::Status,
 };
 
-const PAGES: [(Page, &str); 3] = [
+const PAGES: [(Page, &str); 4] = [
     (Page::Audio, "Audio"),
     (Page::Ddr, "DDR"),
     (Page::Multiview, "Multiview"),
+    (Page::Macros, "Macros"),
 ];
 
 pub struct MainWindow {
@@ -36,6 +38,7 @@ pub struct MainWindow {
     content: Content,
     visible: bool,
     focus: FocusHandle,
+    macros_shown: Option<usize>,
 }
 
 /// The page on screen. Leaving a page drops it, which closes its feeds.
@@ -43,6 +46,7 @@ enum Content {
     Audio(Entity<AudioPage>),
     Ddr(Entity<DdrPage>),
     Multiview(Entity<Multiview>),
+    Macros(Entity<MacrosPage>),
 }
 
 impl Content {
@@ -51,6 +55,7 @@ impl Content {
             Page::Audio => Self::Audio(cx.new(|cx| AudioPage::new(window, cx))),
             Page::Ddr => Self::Ddr(cx.new(|cx| DdrPage::new(window, cx))),
             Page::Multiview => Self::Multiview(cx.new(|cx| Multiview::new(false, cx))),
+            Page::Macros => Self::Macros(cx.new(|cx| MacrosPage::new(window, cx))),
         }
     }
 
@@ -59,6 +64,7 @@ impl Content {
             Self::Audio(_) => Page::Audio,
             Self::Ddr(_) => Page::Ddr,
             Self::Multiview(_) => Page::Multiview,
+            Self::Macros(_) => Page::Macros,
         }
     }
 }
@@ -75,6 +81,14 @@ impl MainWindow {
             .detach();
         cx.observe(&hub.device, |_, _, cx| cx.notify()).detach();
         cx.observe(&hub.fades, |_, _, cx| cx.notify()).detach();
+        cx.observe(&hub.macros, |this, runner, cx| {
+            // Only a change in how many play shows in the status bar.
+            let count = runner.read(cx).count();
+            if this.macros_shown.replace(count) != Some(count) {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
             this.remember_place(window, cx);
             cx.notify();
@@ -93,6 +107,7 @@ impl MainWindow {
             content: Content::new(page, window, cx),
             visible: counts_as_visible(window),
             focus,
+            macros_shown: None,
         };
         this.sync(window, cx);
         this
@@ -107,14 +122,14 @@ impl MainWindow {
             window.focus(&self.focus, cx);
         }
         let visible = self.visible;
-        let meters = visible && page != Page::Multiview;
+        let meters = visible && matches!(page, Page::Audio | Page::Ddr);
         // Unlike the meters, media is followed while hidden, so that the
         // playlists are current when the window comes back.
         let media = page == Page::Ddr || (page == Page::Audio && sound);
         self.hub.meters.update(cx, |m, cx| m.set_wanted(meters, cx));
         self.hub.media.update(cx, |m, cx| m.set_wanted(media, cx));
         match &self.content {
-            Content::Audio(_) => {}
+            Content::Audio(_) | Content::Macros(_) => {}
             Content::Ddr(page) => page.update(cx, |p, cx| p.set_paused(!visible, cx)),
             Content::Multiview(page) => page.update(cx, |p, cx| p.set_paused(!visible, cx)),
         }
@@ -199,6 +214,7 @@ impl MainWindow {
             .clone()
             .or_else(|| device.last_error().map(str::to_string));
         let fades = self.hub.fades.read(cx).count();
+        let macros = self.hub.macros.read(cx).count();
         StatusBar::new()
             .h(px(26.))
             .flex_shrink_0()
@@ -218,6 +234,27 @@ impl MainWindow {
                     .flex_shrink_0()
                     .items_center()
                     .gap_2()
+                    .when(macros > 0, |el| {
+                        el.child(dot(rgb(color::GREEN_BRIGHT)))
+                            .child(format!(
+                                "{macros} {}",
+                                if macros == 1 {
+                                    "macro playing"
+                                } else {
+                                    "macros playing"
+                                }
+                            ))
+                            .child(
+                                Button::new("stop-macros")
+                                    .icon(IconName::Square)
+                                    .label("Stop")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hub.macros.update(cx, |m, cx| m.stop_all(cx));
+                                    })),
+                            )
+                    })
                     .when(fades > 0, |el| {
                         el.child(dot(rgb(color::VIOLET)))
                             .child(format!(
@@ -259,6 +296,7 @@ impl Render for MainWindow {
         let page: AnyElement = match &self.content {
             Content::Audio(page) => page.clone().into_any_element(),
             Content::Ddr(page) => page.clone().into_any_element(),
+            Content::Macros(page) => page.clone().into_any_element(),
             Content::Multiview(page) => {
                 page.update(cx, |page, cx| page.set_bare(bare, cx));
                 page.clone().into_any_element()
