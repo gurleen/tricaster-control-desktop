@@ -7,6 +7,8 @@ Native desktop app for controlling a Vizrt (NewTek) TriCaster, written in Rust w
   and the Sound player.
 - **DDR**: the four DDRs side by side, with previews, banks, clip lists and a file picker.
 - **Multiview**: a grid of live sources with tally, in the main window or its own.
+- **Macros**: sequences of TriCaster actions laid out on a timeline, played back at their exact
+  times, and a pad of buttons that plays them.
 
 ## Install
 
@@ -38,11 +40,12 @@ on macOS and `%APPDATA%\TriCaster Control\settings.json` on Windows. Set `TRICAS
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘1 / ⌘2 / ⌘3 | Audio / DDR / Multiview |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Audio / DDR / Multiview / Macros |
 | ⇧⌘M | Multiview in its own window |
 | ⌥⌘S / ⌥⌘P | Show or hide Snapshots / Sound player |
 | ⇧⌘S | Capture a snapshot |
 | ⌘. | Stop all fades |
+| Playback › Stop All Macros | Stop every macro that is playing |
 | ⌃⌘F | Full screen (F11 outside macOS); on Multiview, only the grid is shown and Esc leaves |
 | ⌘, | Settings |
 
@@ -54,7 +57,16 @@ Outside macOS, use Ctrl in place of ⌘.
 - **Memories:** click to recall, Shift-click to store.
 - **Clips:** click to cue, double-click to play, drag to reorder.
 - **Multiview:** press Edit tiles to drag tiles and choose sources.
-- Right-click faders, memories, clips and tiles for more.
+- **Macros:** drag actions from the list onto a track, or double-click one to add it at the
+  playhead. Drag a macro from the Macros list to make it call that macro. Click an item to edit it;
+  drag it to move it. Space plays from the playhead, Delete removes, arrows nudge, ⌘D duplicates.
+- **Folders:** the folder button next to New makes a folder; folders can hold folders. Drag macros
+  and folders onto a folder to move them in, onto a macro to put them just above it, or onto the
+  empty space below the list to move them to the top level. Double-click a folder to rename it.
+  Deleting a folder keeps what was in it.
+- **Pad:** click a key to play or stop its macro. Edit Pad lets you drag macros onto keys, swap
+  keys, add pages and change the grid size.
+- Right-click faders, memories, clips, tiles, timeline items and pad keys for more.
 
 ## How it talks to the TriCaster
 
@@ -75,6 +87,7 @@ the app still works.
 | --- | --- |
 | `src/tricaster` | Protocol: connection, shortcuts, mixer, players, meters, video. No UI. |
 | `src/audio` | Fader curve, fades, snapshots |
+| `src/macros` | Macros, their folders, the pad, and the catalog of actions; no UI |
 | `src/model` | Shared app state (`Hub`) the views observe |
 | `src/ui` | Windows, pages, menus |
 | `config/shortcuts_cfg.xml` | The TriCaster's own list of shortcuts; a test checks ours against it |

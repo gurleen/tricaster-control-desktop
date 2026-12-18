@@ -3,6 +3,7 @@
 
 mod device;
 mod fades;
+mod macros;
 mod media;
 mod meters;
 mod preview;
@@ -14,12 +15,13 @@ use gpui_kit::*;
 
 pub use device::{Device, DeviceEvent};
 pub use fades::{FadeCompleted, Fades};
+pub use macros::MacroRunner;
 pub use media::Media;
 pub use meters::MeterFeed;
 pub use preview::{Picture, Preview};
 pub use settings::{
-    MAX_BANKS, MAX_GRID, MultiviewSettings, PREVIEW_RATES, Page, Placed, Settings, SettingsStore, Tile,
-    WindowPlace,
+    MAX_BANKS, MAX_GRID, MacroView, MultiviewSettings, PREVIEW_RATES, Page, Placed, Settings, SettingsStore,
+    Tile, WindowPlace,
 };
 pub use sound::{Playback, SoundTransport};
 pub use thumbnails::Thumbnails;
@@ -30,6 +32,7 @@ pub struct Hub {
     pub settings: Entity<SettingsStore>,
     pub device: Entity<Device>,
     pub fades: Entity<Fades>,
+    pub macros: Entity<MacroRunner>,
     pub media: Entity<Media>,
     pub meters: Entity<MeterFeed>,
     pub sound: Entity<SoundTransport>,
@@ -43,6 +46,7 @@ impl Hub {
         let settings = cx.new(|_| SettingsStore::load());
         let device = cx.new(|_| Device::default());
         let fades = cx.new(|_| Fades::new(device.clone()));
+        let macros = cx.new(|_| MacroRunner::new(device.clone(), settings.clone()));
         let media = cx.new(|cx| Media::new(device.clone(), cx));
         let meters = cx.new(|cx| MeterFeed::new(device.clone(), cx));
         let sound = cx.new(|cx| SoundTransport::new(device.clone(), fades.clone(), settings.clone(), cx));
@@ -59,6 +63,7 @@ impl Hub {
             settings,
             device,
             fades,
+            macros,
             media,
             meters,
             sound,

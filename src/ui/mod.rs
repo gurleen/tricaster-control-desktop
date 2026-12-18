@@ -3,6 +3,7 @@
 mod audio;
 mod ddr;
 mod library;
+mod macros;
 mod main_window;
 mod menus;
 mod meter;
@@ -31,6 +32,7 @@ actions!(
         ShowAudio,
         ShowDdr,
         ShowMultiview,
+        ShowMacros,
         OpenMultiviewWindow,
         ToggleSnapshots,
         ToggleSound,
@@ -38,6 +40,7 @@ actions!(
         CaptureSnapshot,
         StopFades,
         StopDdrs,
+        StopMacros,
     ]
 );
 
