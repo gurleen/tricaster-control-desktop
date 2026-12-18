@@ -102,7 +102,7 @@ printf 'wait 2000\nkey cmd-2\nwait 1000\nscreenshot /tmp/ddr.png\n' |
 
 ## CI and releases
 
-`.github/workflows/ci.yml` lints and tests on macOS and builds both platforms for every push and
+`.github/workflows/ci.yml` lints, tests and builds on macOS and builds for Windows for every push and
 pull request. On `main` it then publishes release `v<version>-build.<run>` with:
 
 - `TriCaster-Control-macOS.zip`, the universal app, built by `scripts/bundle-macos.sh`

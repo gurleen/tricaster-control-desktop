@@ -15,20 +15,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Lint and test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - name: Install the Metal toolchain
-        run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-
   macos:
-    name: Build for macOS
+    # Linting and testing share this job so each run waits for only one Mac runner.
+    name: Test and build for macOS
     runs-on: macos-latest
     outputs:
       notarized: ${{ steps.notarize.outputs.notarized }}
@@ -44,6 +33,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install the Metal toolchain
         run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       - name: Build a universal binary
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
@@ -112,7 +104,7 @@ jobs:
   release:
     name: Publish a release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, macos, windows]
+    needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
