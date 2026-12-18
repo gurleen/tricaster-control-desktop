@@ -65,6 +65,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           identity=$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application[^"]*"' | head -1 | tr -d '"')
+          [ -n "$identity" ] || { echo "::error::MACOS_CERTIFICATE has no Developer ID Application identity"; exit 1; }
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Bundle the app
         run: BIN=target/universal/tricaster-control BUILD_NUMBER=${{ github.run_number }} scripts/bundle-macos.sh
@@ -72,7 +73,8 @@ jobs:
         id: notarize
         run: |
           cd target
-          if [ -n "${SIGN_IDENTITY:-}" ] && [ -n "$APPLE_ID" ]; then
+          # Notarizing takes minutes, so only the builds that become releases wait for it.
+          if [ -n "${SIGN_IDENTITY:-}" ] && [ -n "$APPLE_ID" ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             ditto -c -k --keepParent "TriCaster Control.app" notarize.zip
             xcrun notarytool submit notarize.zip --wait \
               --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
@@ -134,17 +136,15 @@ jobs:
             echo
             echo "## macOS (Apple Silicon and Intel, macOS 13 or later)"
             echo
-            echo "Install or update from Terminal:"
+            if [ "$NOTARIZED" = "true" ]; then
+              echo "Download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications. It is signed and notarized by Apple. To install or update from Terminal instead:"
+            else
+              echo "Download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications. This build isn't notarized, so the first time you open a downloaded copy macOS refuses it. Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. Installing from Terminal avoids that:"
+            fi
             echo
             echo '```sh'
             echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install-macos.sh | sh"
             echo '```'
-            echo
-            if [ "$NOTARIZED" = "true" ]; then
-              echo "Or download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications."
-            else
-              echo "Or download **TriCaster-Control-macOS.zip**, unzip it and drag the app to Applications. The app isn't notarized by Apple, so the first time you open a downloaded copy macOS refuses it. Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. Running \`xattr -dr com.apple.quarantine \"/Applications/TriCaster Control.app\"\` does the same."
-            fi
             echo
             echo "## Windows (64-bit, Windows 10 or later)"
             echo

@@ -11,8 +11,8 @@ Native desktop app for controlling a Vizrt (NewTek) TriCaster, written in Rust w
 ## Install
 
 Every push to `main` publishes a GitHub release with a universal macOS app (Apple Silicon and
-Intel) and a 64-bit Windows build. The release notes give the install steps. On a Mac the quickest
-is the install script, which macOS doesn't block even when the app isn't notarized:
+Intel) and a 64-bit Windows build. The Mac app is signed with a Developer ID and notarized, so
+it opens like any other download. It can also be installed or updated from Terminal:
 
 ```bash
 curl -fsSL https://github.com/gurleen/tricaster-control-desktop/releases/latest/download/install-macos.sh | sh
@@ -109,14 +109,21 @@ pull request. On `main` it then publishes release `v<version>-build.<run>` with:
 - `TriCaster-Control-Windows-x64.zip`, the app's `.exe`
 - `install-macos.sh`, which downloads the latest macOS zip with `curl` and installs it
 
-Without signing secrets the Mac app is signed ad hoc. A browser download of it then needs
-**Open Anyway** in System Settings → Privacy & Security the first time, while the install script
-avoids that. To sign with a Developer ID and notarize, add these repository secrets:
+The Mac app is signed with a Developer ID certificate and, for releases, notarized by Apple. That
+uses these repository secrets. Without them CI signs ad hoc, and a browser download then needs
+**Open Anyway** in System Settings → Privacy & Security the first time.
 
 | Secret | Value |
 | --- | --- |
-| `MACOS_CERTIFICATE` | the Developer ID Application certificate and key, exported as `.p12`, in base64 |
+| `MACOS_CERTIFICATE` | the Developer ID Application certificate, its key and Apple's intermediate, as a `.p12` in base64 |
 | `MACOS_CERTIFICATE_PASSWORD` | the password of that `.p12` |
-| `APPLE_ID` | the Apple ID email of the developer account |
-| `APPLE_TEAM_ID` | the team ID from developer.apple.com |
-| `APPLE_APP_PASSWORD` | an app-specific password for that Apple ID |
+| `APPLE_ID` | the Apple ID that notarizes; it must belong to the team |
+| `APPLE_TEAM_ID` | the team ID, as shown in the certificate's name |
+| `APPLE_APP_PASSWORD` | an app-specific password for that Apple ID, from account.apple.com |
+
+The certificate expires in January 2028. To replace it, make a key and signing request with
+`openssl req -new -newkey rsa:2048 -nodes`, create a Developer ID Application (G2 Sub-CA)
+certificate from the request on developer.apple.com, and bundle the two with Apple's
+`DeveloperIDG2CA.cer` using `openssl pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES
+-macalg sha1` (macOS can't import the newer default encryption). Revoking or changing the Apple
+ID's password invalidates `APPLE_APP_PASSWORD`.
